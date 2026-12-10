@@ -1,0 +1,95 @@
+Bootstrap: docker
+From: ubuntu:22.04
+
+# ---------------------------------------------------------------------------
+# Bakta (https://github.com/oschwengers/bakta) - anotacao de genomas bacterianos
+#
+# Build:
+#   singularity build --fakeroot bakta-1.12.2.sif bakta-1.12.2.def
+#   (ou: apptainer build --fakeroot bakta-1.12.2.sif bakta-1.12.2.def)
+#
+# O banco de dados NAO vai dentro da imagem (light ~2 GB, full ~ dezenas de GB).
+# Ele deve ser montado em /db (padrao de BAKTA_DB) ou passado com --db:
+#   singularity run -B /caminho/para/bakta-db/db:/db bakta-1.12.2.sif \
+#       --output saida --threads 16 genoma.fasta
+#
+# Download do DB (uma vez, usando a propria imagem):
+#   singularity exec bakta-1.12.2.sif bakta_db download --output /caminho/para/bakta-db --type full
+# ---------------------------------------------------------------------------
+
+%labels
+    Description Bakta - rapid & standardized annotation of bacterial genomes, MAGs & plasmids
+    Version 1.12.2
+    Source https://github.com/oschwengers/bakta
+
+%help
+    Bakta 1.12.2 em container Singularity/Apptainer (env conda em /opt/conda/envs/bakta).
+
+    O banco de dados deve ser fornecido via bind mount em /db (variavel BAKTA_DB)
+    ou pelo parametro --db.
+
+    Uso:
+        singularity run -B /caminho/db:/db bakta-1.12.2.sif [opcoes do bakta] genoma.fasta
+    Exemplo:
+        singularity run -B /data/bakta/db:/db bakta-1.12.2.sif \
+            --output resultado --prefix amostra1 --threads 16 genoma.fasta
+
+    Outras ferramentas (via exec): bakta_db, bakta_proteins, bakta_plot, amrfinder
+        singularity exec -B /data/bakta/db:/db bakta-1.12.2.sif bakta_proteins proteinas.faa
+
+    Para usar outro caminho de DB dentro do container:
+        singularity run --env BAKTA_DB=/outro/caminho ... (ou --db /outro/caminho)
+
+%environment
+    export LC_ALL=C.UTF-8
+    export LANG=C.UTF-8
+    export PATH=/opt/conda/envs/bakta/bin:/opt/conda/bin:$PATH
+    # Evita que pacotes python em ~/.local do host sobrescrevam os do container
+    export PYTHONNOUSERSITE=1
+    # Local padrao do banco de dados (montar com -B /caminho/db:/db)
+    export BAKTA_DB=${BAKTA_DB:-/db}
+
+%post -c /bin/bash
+    set -euo pipefail
+    export DEBIAN_FRONTEND=noninteractive
+
+    # ---- Versoes ---------------------------------------------------------------
+    BAKTA_VERSION=1.12.2
+    CONDA_DIR=/opt/conda
+
+    # ---- Pacotes do sistema ---------------------------------------------------
+    apt-get update
+    apt-get install -y --no-install-recommends ca-certificates curl procps
+
+    # ---- Conda (Miniforge: conda-forge por padrao, mamba incluso) -------------
+    curl -fsSL -o /tmp/miniforge.sh \
+        https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh
+    bash /tmp/miniforge.sh -b -p "$CONDA_DIR"
+    rm -f /tmp/miniforge.sh
+    export PATH="$CONDA_DIR/bin:$PATH"
+
+    # ---- Bakta (bioconda traz diamond, pyhmmer, infernal, tRNAscan-SE, aragorn,
+    #      pilercr, blast, amrfinderplus, etc.) --------------------------------
+    mamba create -y -n bakta -c conda-forge -c bioconda "bakta=${BAKTA_VERSION}"
+
+    # Ponto de montagem padrao do banco de dados
+    mkdir -p /db
+
+    # ---- Limpeza / permissoes --------------------------------------------------
+    conda clean -afy
+    apt-get clean
+    rm -rf /var/lib/apt/lists/* /root/.cache /tmp/*
+    chmod -R a+rX /opt
+
+%runscript
+    exec bakta "$@"
+
+%test
+    set -eu
+    bakta --version
+    bakta_db --help > /dev/null
+    bakta_proteins --version
+    amrfinder --version
+    diamond version
+    command -v tRNAscan-SE cmscan aragorn pilercr blastn > /dev/null
+    python -c "import pyhmmer, Bio"
