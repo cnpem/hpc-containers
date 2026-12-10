@@ -78,7 +78,8 @@ From: ubuntu:22.04
     # ---- Limpeza / permissoes --------------------------------------------------
     conda clean -afy
     apt-get clean
-    rm -rf /var/lib/apt/lists/* /root/.cache /tmp/*
+    # NAO apagar /tmp/*: no build o /tmp do host fica montado e contem o rootfs em construcao
+    rm -rf /var/lib/apt/lists/* /root/.cache
     chmod -R a+rX /opt
 
 %runscript
