@@ -1,0 +1,136 @@
+Bootstrap: docker
+From: ubuntu:22.04
+
+%post
+    export DEBIAN_FRONTEND=noninteractive
+    # Versao do SnapGene (ajuste conforme a mais recente em snapgene.com/updates)
+    SNAPGENE_VERSION=9.0.1
+    SNAPGENE_MINOR=${SNAPGENE_VERSION%.*}       # 9.0
+    SNAPGENE_MAJOR=${SNAPGENE_VERSION%%.*}      # 9
+    apt-get update
+    apt-get install -y --no-install-recommends wget
+    # Bibliotecas comuns para apps Qt/GUI + fontes + OpenGL (software rendering)
+    apt-get install -y --no-install-recommends \
+        ca-certificates locales fontconfig fonts-dejavu-core \
+        libgl1 libgl1-mesa-dri libglu1-mesa libegl1 \
+        libxkbcommon-x11-0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 \
+        libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-xkb1 \
+        libdbus-1-3 dbus-x11 libxss1 libnss3 libasound2 xdg-utils \
+        libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libxrender1 \
+        libxcursor1 libxi6 libxtst6 libxkbfile1 libxshmfence1 libx11-xcb1 \
+        libgbm1 libdrm2 libcups2 libatk1.0-0 libatk-bridge2.0-0 \
+        libpango-1.0-0 libcairo2 libxkbcommon0 libunwind8 libtiff5 \
+        libbz2-1.0 liblzma5 zlib1g libglib2.0-0 libfreetype6 libpng16-16 \
+        libsqlite3-0 libxml2 libxslt1.1 libpulse0 libcurl4 \
+        libxcb-cursor0 libxcb-randr0 libxcb-render0 libxcb-shm0 libxcb-sync1 \
+        libxcb-xfixes0 libxcb-glx0 libxcb-xinput0 libxcb-util1 libxcb-xkb1 \
+        libxkbcommon-x11-0 libfontconfig1 \
+        libsm6 libice6 libxext6 libx11-6 libxt6 \
+        libglx-mesa0 libegl-mesa0 libglx0 libgles2 libglapi-mesa \
+        libopengl0 libatomic1 libwebp7 libwebpdemux2 libwebpmux3
+    # Download direto do .deb pelo CDN do SnapGene
+    wget -O /tmp/snapgene.deb \
+        "https://cdn.snapgene.com/downloads/SnapGene/${SNAPGENE_MAJOR}.x/${SNAPGENE_MINOR}/${SNAPGENE_VERSION}/snapgene_${SNAPGENE_VERSION}_linux.deb"
+    # O apt resolve as dependências declaradas no .deb
+    apt-get install -y /tmp/snapgene.deb
+    rm -f /tmp/snapgene.deb
+    # Diagnostico: lista bibliotecas que ainda faltam (nao interrompe o build)
+    echo "=== ldd: bibliotecas faltando ==="
+    # Verifica o binario e todas as .so do SnapGene (inclui o plugin Qt xcb)
+    find /opt/gslbiotech/snapgene -type f \( -name "snapgene" -o -name "*.so*" \) \
+        -exec ldd {} \; 2>/dev/null | grep "not found" | sort -u || true
+    echo "(se nada apareceu acima, nao falta nenhuma biblioteca)"
+    echo "================================="
+    # OTIMIZACAO: machine-id fixo na imagem (dbus-launch precisa dele)
+    dbus-uuidgen --ensure
+    cp /var/lib/dbus/machine-id /etc/machine-id
+    # OTIMIZACAO: cache de fontes gerado no build (imagem e read-only;
+    # sem isso o fontconfig varre as fontes a cada execucao)
+    fc-cache -f
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+    locale-gen en_US.UTF-8
+
+%environment
+    export LC_ALL=C.UTF-8
+    export QT_X11_NO_MITSHM=1
+    # VNC geralmente nao tem aceleracao GL: usa renderizacao por software
+    export LIBGL_ALWAYS_SOFTWARE=1
+    # Chromium (QtWebEngine) nao funciona com sandbox dentro de container
+    export QTWEBENGINE_DISABLE_SANDBOX=1
+    export QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu"
+    # Desliga a ponte de acessibilidade (AT-SPI), inexistente no container
+    export NO_AT_BRIDGE=1
+    export QT_ACCESSIBILITY=0
+    export QT_QPA_PLATFORM=xcb
+    # Evita que temas/modulos do desktop do host sejam carregados
+    unset QT_QPA_PLATFORMTHEME GTK_MODULES
+
+%runscript
+    if [ -z "$DISPLAY" ]; then
+        echo "ERRO: DISPLAY nao definido. Rode dentro da sessao VNC/X11." >&2
+        exit 1
+    fi
+    # O SESSION_MANAGER do host nao existe/autentica dentro do container
+    unset SESSION_MANAGER
+    # O session bus do host nao e acessivel no container; o dbus-launch cria um novo
+    unset DBUS_SESSION_BUS_ADDRESS
+    if [ -x /opt/gslbiotech/snapgene/snapgene.sh ]; then
+        BIN=/opt/gslbiotech/snapgene/snapgene.sh
+    else
+        BIN=$(command -v snapgene)
+    fi
+    # Em HPC nao existe /run/user/<uid>: usa um diretorio temporario por usuario
+    if [ ! -d "$XDG_RUNTIME_DIR" ]; then
+        export XDG_RUNTIME_DIR=$(mktemp -d /tmp/xdg-runtime-$(id -u)-XXXXXX)
+        chmod 700 "$XDG_RUNTIME_DIR"
+    fi
+
+    # --- Registro automatico (1a execucao de cada usuario) ---
+    # O codigo fica no host em /etc/default/snapgene (REGISTRATION_CODE=...),
+    # montado no container via "bind path" do singularity.conf. Nunca na imagem.
+    DEFAULTS_FILE=${SNAPGENE_DEFAULTS_FILE:-/etc/default/snapgene}
+    MARK="$HOME/.snapgene/.registered-container"
+    if [ ! -f "$MARK" ]; then
+        CODE=""
+        if [ -r "$DEFAULTS_FILE" ]; then
+            # Le a variavel sem executar o arquivo (sem "source")
+            CODE=$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?REGISTRATION_CODE=//p' "$DEFAULTS_FILE" \
+                | tail -n1 | tr -d '\r' | sed -E "s/^[\"']//; s/[\"'][[:space:]]*$//; s/[[:space:]]+$//")
+        fi
+        if [ -n "$CODE" ]; then
+            echo "Registrando o SnapGene para $(id -un)..." >&2
+            if dbus-launch --exit-with-session "$BIN" --register --registration-code "$CODE"; then
+                mkdir -p "$HOME/.snapgene" && touch "$MARK"
+                echo "Registro concluido." >&2
+            else
+                echo "AVISO: registro falhou; o SnapGene vai pedir o codigo na interface." >&2
+            fi
+        else
+            echo "AVISO: REGISTRATION_CODE nao encontrado em $DEFAULTS_FILE; o registro sera pedido na interface." >&2
+        fi
+        unset CODE
+    fi
+
+    # dbus-launch evita avisos/travamentos do Qt sem session bus
+    exec dbus-launch --exit-with-session "$BIN" "$@"
+
+%labels
+    Description SnapGene (GUI) em container Singularity/Apptainer (registro automatico)
+    Note Requer licenca propria do SnapGene
+
+%help
+    Uso: singularity run snapgene-autoregister.sif [arquivo.dna]
+    Requer X11 (sessao VNC ou ssh -X / -Y).
+
+    Registro automatico na 1a execucao de cada usuario:
+      1. No host, crie /etc/default/snapgene (dono root, chmod 640, grupo dos
+         usuarios do SnapGene) com a linha:
+           REGISTRATION_CODE="SEU CODIGO"
+      2. Em /etc/singularity/singularity.conf, adicione:
+           bind path = /etc/default/snapgene
+         (ou rode com: singularity run -B /etc/default/snapgene ...)
+      3. Apos registrar, o runscript cria ~/.snapgene/.registered-container e
+         nas proximas execucoes abre o SnapGene direto. Apague esse arquivo
+         para forcar um novo registro.
+    Outro caminho para o arquivo: SINGULARITYENV_SNAPGENE_DEFAULTS_FILE=/caminho
+    Nunca coloque o codigo de registro neste def.
