@@ -28,6 +28,13 @@ From: ubuntu:22.04
         libsm6 libice6 libxext6 libx11-6 libxt6 \
         libglx-mesa0 libegl-mesa0 libglx0 libgles2 libglapi-mesa \
         libopengl0 libatomic1 libwebp7 libwebpdemux2 libwebpmux3
+    # Fontes Microsoft (Verdana etc.): o SnapGene avisa a cada execucao sem elas.
+    # Pacote do multiverse; aceita a EULA via debconf e baixa as fontes no build.
+    echo "ttf-mscorefonts-installer msttcorefonts/accept-mscorefonts-eula select true" \
+        | debconf-set-selections
+    apt-get install -y --no-install-recommends ttf-mscorefonts-installer
+    # Falha no build se a Verdana nao tiver sido baixada (o installer nao para sozinho)
+    fc-list | grep -qi verdana || { echo "ERRO: Verdana nao instalada" >&2; exit 1; }
     # Download direto do .deb pelo CDN do SnapGene
     wget -O /tmp/snapgene.deb \
         "https://cdn.snapgene.com/downloads/SnapGene/${SNAPGENE_MAJOR}.x/${SNAPGENE_MINOR}/${SNAPGENE_VERSION}/snapgene_${SNAPGENE_VERSION}_linux.deb"
@@ -94,7 +101,7 @@ From: ubuntu:22.04
         CODE=""
         if [ -r "$DEFAULTS_FILE" ]; then
             # Le a variavel sem executar o arquivo (sem "source")
-            CODE=$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?REGISTRATION_CODE=//p' "$DEFAULTS_FILE" \
+            CODE=$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?REGISTRATION_CODE[[:space:]]*=[[:space:]]*//p' "$DEFAULTS_FILE" \
                 | tail -n1 | tr -d '\r' | sed -E "s/^[\"']//; s/[\"'][[:space:]]*$//; s/[[:space:]]+$//")
         fi
         if [ -n "$CODE" ]; then
@@ -105,8 +112,12 @@ From: ubuntu:22.04
             else
                 echo "AVISO: registro falhou; o SnapGene vai pedir o codigo na interface." >&2
             fi
+        elif [ ! -e "$DEFAULTS_FILE" ]; then
+            echo "AVISO: $DEFAULTS_FILE nao existe dentro do container (bind path nao aplicado?); o registro sera pedido na interface." >&2
+        elif [ ! -r "$DEFAULTS_FILE" ]; then
+            echo "AVISO: sem permissao de leitura em $DEFAULTS_FILE para $(id -un) (confira dono/grupo/chmod); o registro sera pedido na interface." >&2
         else
-            echo "AVISO: REGISTRATION_CODE nao encontrado em $DEFAULTS_FILE; o registro sera pedido na interface." >&2
+            echo "AVISO: REGISTRATION_CODE vazio ou ausente em $DEFAULTS_FILE; o registro sera pedido na interface." >&2
         fi
         unset CODE
     fi
