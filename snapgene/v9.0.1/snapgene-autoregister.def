@@ -28,13 +28,6 @@ From: ubuntu:22.04
         libsm6 libice6 libxext6 libx11-6 libxt6 \
         libglx-mesa0 libegl-mesa0 libglx0 libgles2 libglapi-mesa \
         libopengl0 libatomic1 libwebp7 libwebpdemux2 libwebpmux3
-    # Fontes Microsoft (Verdana etc.): o SnapGene avisa a cada execucao sem elas.
-    # Pacote do multiverse; aceita a EULA via debconf e baixa as fontes no build.
-    echo "ttf-mscorefonts-installer msttcorefonts/accept-mscorefonts-eula select true" \
-        | debconf-set-selections
-    apt-get install -y --no-install-recommends ttf-mscorefonts-installer
-    # Falha no build se a Verdana nao tiver sido baixada (o installer nao para sozinho)
-    fc-list | grep -qi verdana || { echo "ERRO: Verdana nao instalada" >&2; exit 1; }
     # Download direto do .deb pelo CDN do SnapGene
     wget -O /tmp/snapgene.deb \
         "https://cdn.snapgene.com/downloads/SnapGene/${SNAPGENE_MAJOR}.x/${SNAPGENE_MINOR}/${SNAPGENE_VERSION}/snapgene_${SNAPGENE_VERSION}_linux.deb"
@@ -51,6 +44,15 @@ From: ubuntu:22.04
     # OTIMIZACAO: machine-id fixo na imagem (dbus-launch precisa dele)
     dbus-uuidgen --ensure
     cp /var/lib/dbus/machine-id /etc/machine-id
+    # Fontes Microsoft (Verdana etc.): sem elas o SnapGene avisa a cada execucao.
+    # Pacote do multiverse; aceita a EULA via debconf e baixa as fontes no build.
+    # A pergunta lida pelo preinst e "accepted-..." (com "ed"); "accept-..." e ignorada
+    # e o pacote instala sem baixar nada.
+    echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula boolean true" \
+        | debconf-set-selections
+    apt-get install -y --no-install-recommends ttf-mscorefonts-installer
+    # Falha no build se a Verdana nao tiver sido baixada (o installer nao falha sozinho)
+    fc-list | grep -qi verdana || { echo "ERRO: Verdana nao instalada" >&2; exit 1; }
     # OTIMIZACAO: cache de fontes gerado no build (imagem e read-only;
     # sem isso o fontconfig varre as fontes a cada execucao)
     fc-cache -f
